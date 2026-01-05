@@ -1,0 +1,950 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Gökyüzü Koşucusu</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Three.js Kütüphanesi -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- Firebase Modülleri (Kalıcı veri ve kullanıcı yönetimi için) -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        
+        // Bu modül, ana script'e global olarak Firebase nesnelerini sağlar.
+        window.FirebaseServices = { 
+            initializeApp, 
+            getAuth, 
+            signInAnonymously, 
+            signInWithCustomToken, 
+            getFirestore, 
+            doc, 
+            getDoc, 
+            setDoc, 
+            onSnapshot,
+            setLogLevel 
+        };
+    </script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0b1f3a;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 10px;
+            overflow: hidden;
+            user-select: none; 
+        }
+        .game-container {
+            background-color: #ffffff;
+            border-radius: 20px;
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+            padding: 20px;
+            width: 100%;
+            max-width: 600px;
+            text-align: center;
+        }
+        #threeCanvas {
+            display: block;
+            border-radius: 10px;
+            /* Arka plan rengi artık sahne tarafından kontrol edilecek */
+            touch-action: manipulation;
+            width: 100%;
+            height: 400px;
+            position: relative;
+        }
+        .info-bar {
+            margin-top: 15px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-weight: bold;
+            color: #004d40;
+        }
+        .game-message, .shop-modal {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background-color: rgba(255, 255, 255, 0.98);
+            padding: 25px 50px;
+            border-radius: 15px;
+            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
+            cursor: pointer;
+            z-index: 100;
+        }
+        .shop-modal {
+            width: 90%;
+            max-width: 500px;
+            cursor: default;
+        }
+        .game-area {
+            position: relative;
+        }
+        button {
+            transition: all 0.2s ease-in-out;
+            box-shadow: 0 4px #004d40;
+        }
+        button:hover {
+            box-shadow: 0 2px #004d40;
+            transform: translateY(2px);
+        }
+        button:active {
+            box-shadow: 0 0 #004d40;
+            transform: translateY(4px);
+        }
+        
+        /* Hız durumları için ek stiller */
+        .speed-slowed {
+            color: #d32f2f;
+            font-weight: 900;
+            animation: pulse-slow 1s infinite alternate;
+        }
+        .speed-boosted {
+            color: #4CAF50;
+            font-weight: 900;
+            animation: pulse-fast 0.5s infinite alternate;
+        }
+        @keyframes pulse-slow {
+            from { transform: scale(1.0); }
+            to { transform: scale(1.1); }
+        }
+        @keyframes pulse-fast {
+            from { transform: scale(1.0); }
+            to { transform: scale(1.05); }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="game-container">
+        <h1 class="text-3xl font-black mb-4 text-[#004d40]">🏃‍♂️ 3D Gökyüzü Koşucusu ☁️</h1>
+
+        <div class="game-area">
+            <div id="threeCanvas"></div> 
+            
+            <div id="gameMessage" class="game-message hidden">
+                <p class="text-xl font-bold text-[#00796b]">Oyuna Başlamak İçin Tıkla/Dokun!</p>
+                <p class="text-sm mt-2 text-gray-600">(Sol/Sağ ok veya A/D ile şerit değiştir, Boşluk ile zıpla)</p>
+            </div>
+        </div>
+
+        <div class="info-bar">
+            <div id="coinDisplay" class="flex items-center">
+                <span class="text-xl mr-1">💰</span>
+                <span id="currentCoins">0</span>
+            </div>
+            <div id="scoreDisplay">Puan: 0</div>
+            <div id="speedDisplay">Hız: 1.0</div>
+        </div>
+
+        <div class="flex gap-4 mt-4">
+            <button id="shopButton" class="flex-1 p-3 bg-yellow-500 text-white font-bold rounded-xl shadow-md hover:bg-yellow-600">
+                💰 Kostüm Mağazası
+            </button>
+            <button id="restartButton" class="flex-1 p-3 bg-[#00796b] text-white font-bold rounded-xl hidden hover:bg-[#00695c]">
+                Yeniden Başla
+            </button>
+        </div>
+
+        <!-- Shop Modal -->
+        <div id="shopModal" class="shop-modal hidden">
+            <div class="bg-white p-6 rounded-xl shadow-2xl w-full">
+                <h2 class="text-3xl font-black text-[#004d40] mb-4">Kostüm Mağazası</h2>
+                <div class="flex justify-between items-center mb-6 border-b pb-2">
+                    <span class="text-xl font-bold">Paranız:</span>
+                    <span id="coinCountShop" class="text-3xl font-black text-yellow-600">0</span>
+                </div>
+
+                <div id="costumesContainer" class="grid grid-cols-2 gap-4 max-h-80 overflow-y-auto p-2">
+                    <!-- Costumes will be injected here -->
+                </div>
+
+                <button id="closeShopButton" class="w-full mt-6 p-3 bg-gray-300 text-gray-800 font-bold rounded-xl hover:bg-gray-400">
+                    Kapat
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ===============================================
+        // THREE.JS VE OYUN DEĞİŞKENLERİ
+        // ===============================================
+        let scene, camera, renderer, player;
+        let ground, cliff;
+        let obstacles = [];
+        let collectibles = []; 
+        
+        let isGameRunning = false;
+        let score = 0;
+        let gameSpeed = 0.25; // Başlangıç hızı
+        let playerCoins = 0;
+        let frame = 0;
+        let lastSpawnTime = 0;
+        
+        // HIZLANDIRMA/YAVAŞLATMA DURUMLARI (GÜNCELLENDİ)
+        let isSpeedSlowed = false; // Yavaşlatma debuff'ı aktif mi?
+        let isSpeedBoosted = false; // Hızlandırma buff'ı aktif mi?
+        let slowTimer = 0; // Debuff bitiş zamanı (frame)
+        let boostTimer = 0; // Buff bitiş zamanı (frame)
+        
+        // OYUN AYARLARI
+        const GROUND_Y = 0;
+        // Zıplama mekaniği yumuşatıldı.
+        const GRAVITY = 0.035; // Yer çekimi azaltıldı (daha yavaş düşüş)
+        const JUMP_VELOCITY = 0.6; // Başlangıç zıplama hızı azaltıldı (daha yavaş yükseliş)
+        const PLAYER_HEIGHT = 3; 
+        const OBSTACLE_SPAWN_Z = -100;
+        const LANES = [-3, 0, 3]; // Şerit X koordinatları
+        const LANE_WIDTH = 3; 
+        const ROAD_WIDTH = LANES.length * LANE_WIDTH; 
+        const LANE_SWITCH_SPEED = 0.10; 
+        const minSpawnInterval = 30; 
+        const maxSpawnInterval = 70; 
+        const SPEED_INCREASE_RATE = 0.0005; 
+        const EFFECT_DURATION = 300; // Güçlendirme/Zayıflatma süresi (frame)
+
+        // OYUNCU AYARLARI
+        let playerVelocityY = 0;
+        let isJumping = false;
+        let currentLane = 1; 
+        let targetX = LANES[currentLane];
+        
+        // UI ELEMENTLERI
+        const threeCanvasContainer = document.getElementById('threeCanvas');
+        const scoreDisplay = document.getElementById('scoreDisplay');
+        const speedDisplay = document.getElementById('speedDisplay');
+        const coinDisplay = document.getElementById('currentCoins');
+        const gameMessage = document.getElementById('gameMessage');
+        const restartButton = document.getElementById('restartButton');
+        const shopButton = document.getElementById('shopButton');
+        const shopModal = document.getElementById('shopModal');
+        const costumesContainer = document.getElementById('costumesContainer');
+        const coinCountShop = document.getElementById('coinCountShop');
+
+
+        // ===============================================
+        // FIREBASE İŞLEMLERİ 
+        // ===============================================
+
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        
+        let isAuthReady = false;
+        let db, auth, userId;
+
+        async function initFirebase() {
+            if (!window.FirebaseServices) {
+                console.error("Firebase services could not be loaded.");
+                return;
+            }
+
+            const { initializeApp, getAuth, signInAnonymously, signInWithCustomToken, getFirestore, setLogLevel } = window.FirebaseServices;
+
+            // setLogLevel('Debug'); // Firestore loglarını görmek için
+
+            const app = initializeApp(firebaseConfig);
+            db = getFirestore(app);
+            auth = getAuth(app);
+
+            try {
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+                userId = auth.currentUser.uid;
+                isAuthReady = true;
+                await loadUserData(); 
+            } catch (error) {
+                console.error("Firebase Authentication Error:", error);
+                userId = crypto.randomUUID();
+                isAuthReady = true;
+                await loadUserData(); 
+            }
+        }
+
+        const getUserDataPath = () => `artifacts/${appId}/users/${userId}/game_data/runner_profile`;
+
+        async function loadUserData() {
+            if (!isAuthReady) return;
+
+            const { doc, getDoc, setDoc } = window.FirebaseServices;
+            const docRef = doc(db, getUserDataPath());
+            
+            try {
+                const docSnap = await getDoc(docRef);
+                if (docSnap.exists()) {
+                    const data = docSnap.data();
+                    playerCoins = data.coins || 0;
+                    ownedCostumes = data.ownedCostumes || ['cube'];
+                    activeCostumeId = data.activeCostumeId || 'cube';
+                } else {
+                    await setDoc(docRef, { coins: 0, ownedCostumes: ['cube'], activeCostumeId: 'cube' });
+                    playerCoins = 0;
+                    ownedCostumes = ['cube'];
+                    activeCostumeId = 'cube';
+                }
+            } catch (error) {
+                console.error("Error loading user data:", error);
+            }
+            coinDisplay.textContent = playerCoins;
+            applyCostume(activeCostumeId); 
+            renderShop(); 
+            gameMessage.classList.remove('hidden'); 
+        }
+
+        async function saveUserData(updateData) {
+            if (!isAuthReady) return;
+            const { doc, setDoc } = window.FirebaseServices;
+            const docRef = doc(db, getUserDataPath());
+            
+            try {
+                await setDoc(docRef, updateData, { merge: true });
+            } catch (error) {
+                console.error("Error saving user data:", error);
+            }
+        }
+
+        // ===============================================
+        // KOSTÜM VE MAĞAZA İŞLEMLERİ 
+        // ===============================================
+
+        const COSTUMES = [
+            // Standard Cube (Genişlik 2)
+            { id: 'cube', name: 'Standart Küp', price: 0, color: 0xffc107, geometry: new THREE.BoxGeometry(2, PLAYER_HEIGHT, 2) },
+            // Mavi Piramit (Genişlik 2 olması için yarıçap 1.0 olarak düzeltildi)
+            { id: 'pyramid', name: 'Mavi Piramit', price: 50, color: 0x2196f3, geometry: new THREE.ConeGeometry(1.0, PLAYER_HEIGHT * 1.5, 4) },
+            // Mor Top (Genişlik 2 olması için yarıçap 1.0 olarak düzeltildi)
+            { id: 'sphere', name: 'Mor Top', price: 100, color: 0x9c27b0, geometry: new THREE.SphereGeometry(1.0, 16, 16) },
+        ];
+        let ownedCostumes = ['cube'];
+        let activeCostumeId = 'cube';
+
+        function applyCostume(costumeId) {
+            const costume = COSTUMES.find(c => c.id === costumeId);
+            if (!costume) return;
+
+            if (player) {
+                scene.remove(player);
+            }
+
+            // MeshPhongMaterial yerine daha iyi gölgeleme için MeshStandardMaterial kullanıldı
+            const playerMaterial = new THREE.MeshStandardMaterial({ 
+                color: costume.color,
+                metalness: 0.2,
+                roughness: 0.6
+            });
+            player = new THREE.Mesh(costume.geometry, playerMaterial);
+            player.position.set(LANES[currentLane], PLAYER_HEIGHT / 2, 0);
+
+            scene.add(player);
+            activeCostumeId = costumeId;
+            saveUserData({ activeCostumeId }); 
+        }
+
+        function renderShop() {
+            coinCountShop.textContent = playerCoins;
+            costumesContainer.innerHTML = '';
+
+            COSTUMES.forEach(costume => {
+                const isOwned = ownedCostumes.includes(costume.id);
+                const isActive = activeCostumeId === costume.id;
+                
+                let buttonHtml = '';
+                let bgColor = '';
+                
+                if (isActive) {
+                    buttonHtml = `<button class="w-full mt-2 p-2 bg-green-500 text-white font-bold rounded-lg cursor-default shadow-sm">Kullanılıyor</button>`;
+                    bgColor = 'bg-green-100 border-green-500';
+                } else if (isOwned) {
+                    buttonHtml = `<button data-id="${costume.id}" class="use-costume w-full mt-2 p-2 bg-blue-500 text-white font-bold rounded-lg shadow-sm hover:bg-blue-600">Kullan</button>`;
+                    bgColor = 'bg-blue-100 border-blue-500';
+                } else {
+                    buttonHtml = `<button data-id="${costume.id}" data-price="${costume.price}" class="buy-costume w-full mt-2 p-2 bg-yellow-500 text-white font-bold rounded-lg shadow-sm hover:bg-yellow-600">Al (${costume.price} 💰)</button>`;
+                    bgColor = 'bg-yellow-100 border-yellow-500';
+                }
+
+                costumesContainer.innerHTML += `
+                    <div class="p-3 rounded-xl border-2 ${bgColor} flex flex-col items-center">
+                        <div style="width: 50px; height: 50px; background-color: #${costume.color.toString(16).padStart(6, '0')}; border-radius: 50%;"></div>
+                        <h4 class="font-bold mt-2">${costume.name}</h4>
+                        ${buttonHtml}
+                    </div>
+                `;
+            });
+        }
+        
+        function openShop() {
+            if (!isAuthReady) {
+                gameMessage.innerHTML = `<p class="text-xl font-bold text-red-500">Veri yükleniyor. Lütfen bekleyin...</p>`;
+                gameMessage.classList.remove('hidden');
+                setTimeout(() => { if (isAuthReady) gameMessage.classList.add('hidden'); }, 2000);
+                return;
+            }
+            isGameRunning = false; 
+            shopModal.classList.remove('hidden');
+            renderShop();
+            restartButton.classList.add('hidden');
+        }
+
+        function closeShop() {
+            shopModal.classList.add('hidden');
+            if (score > 0) {
+                 restartButton.classList.remove('hidden');
+            } else {
+                 gameMessage.classList.remove('hidden');
+            }
+        }
+        
+        // ===============================================
+        // 3D ORTAM VE ESTETİK
+        // ===============================================
+
+        function setup3D() {
+            // SAHNE
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x80deea);
+
+            // KAMERA
+            camera = new THREE.PerspectiveCamera(75, threeCanvasContainer.offsetWidth / threeCanvasContainer.offsetHeight, 0.1, 1000);
+            camera.position.set(0, 6, 12); 
+            camera.lookAt(0, PLAYER_HEIGHT / 2, 0);
+
+            // RENDERER
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(threeCanvasContainer.offsetWidth, threeCanvasContainer.offsetHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            threeCanvasContainer.appendChild(renderer.domElement);
+
+            // ZEMİN (ANA YOL)
+            const groundGeometry = new THREE.PlaneGeometry(ROAD_WIDTH, 500); 
+            const groundMaterial = new THREE.MeshStandardMaterial({ 
+                color: 0x00796b, // Koyu Çam Yeşili
+                metalness: 0.1, 
+                roughness: 0.7 
+            });
+            ground = new THREE.Mesh(groundGeometry, groundMaterial);
+            ground.rotation.x = -Math.PI / 2;
+            ground.position.y = GROUND_Y;
+            scene.add(ground);
+            
+            // KENARLAR (UÇURUM/BOŞLUK HİSSİ)
+            const cliffGeometry = new THREE.PlaneGeometry(50, 500); 
+            const cliffMaterial = new THREE.MeshStandardMaterial({ 
+                color: 0x01579b, // Koyu Mavi Uçurum
+                metalness: 0.1,
+                roughness: 0.8
+            }); 
+            cliff = new THREE.Mesh(cliffGeometry, cliffMaterial);
+            cliff.rotation.x = -Math.PI / 2;
+            cliff.position.y = GROUND_Y - 0.01; 
+            scene.add(cliff);
+
+            // BAŞLANGIÇ BULUTLARI
+            for (let i = 0; i < 15; i++) {
+                clouds.push(createCloud(Math.random() * 100 - 150));
+            }
+
+            // IŞIKLAR
+            const ambientLight = new THREE.AmbientLight(0x404040, 3); 
+            scene.add(ambientLight);
+            const directionalLight = new THREE.DirectionalLight(0xffffff, 1.5);
+            directionalLight.position.set(5, 10, 7.5);
+            scene.add(directionalLight);
+            
+            window.addEventListener('resize', onWindowResize);
+            onWindowResize();
+
+            initFirebase();
+        }
+
+        function onWindowResize() {
+            const width = threeCanvasContainer.offsetWidth;
+            const height = threeCanvasContainer.offsetHeight;
+            camera.aspect = width / height;
+            camera.updateProjectionMatrix();
+            renderer.setSize(width, height);
+        }
+
+        function createCloud(zPos) {
+            const cloudGeometry = new THREE.SphereGeometry(Math.random() * 5 + 3, 10, 10);
+            const cloudMaterial = new THREE.MeshLambertMaterial({ color: 0xeeeeee, opacity: 0.8, transparent: true });
+            const cloud = new THREE.Mesh(cloudGeometry, cloudMaterial);
+            cloud.position.set(Math.random() * 60 - 30, Math.random() * 5 + 15, zPos);
+            scene.add(cloud);
+            return cloud;
+        }
+        
+        let clouds = [];
+
+        // ===============================================
+        // OYUN NESNELERİ VE ÇARPIŞMA
+        // ===============================================
+
+        // ENGEL OLUŞTURUCU (Daha estetik ve yansımalı materyaller kullanır)
+        function createObstacle(type, laneX) {
+            let geometry, material, height, width, depth;
+
+            const baseMaterial = (color) => new THREE.MeshStandardMaterial({ 
+                color: color, 
+                metalness: 0.8,    
+                roughness: 0.5,    
+            });
+
+            switch (type) {
+                case 'Wall':
+                    height = 5.5; width = 1.8; depth = 1.2;
+                    geometry = new THREE.BoxGeometry(width, height, depth);
+                    material = baseMaterial(0x546e7a); // Mavi-Gri Duvar
+                    break;
+                case 'Ramp': 
+                    height = 0.5; width = 2.5; depth = 3;
+                    geometry = new THREE.BoxGeometry(width, height, depth);
+                    material = baseMaterial(0x795548); // Kahverengi/Beton Rampası
+                    break;
+                case 'Cube': 
+                default:
+                    height = Math.random() * 1.5 + 2.5; 
+                    width = Math.random() * 1.5 + 1.2; 
+                    depth = 1.2;
+                    geometry = new THREE.BoxGeometry(width, height, depth, 1, 1, 1);
+                    material = baseMaterial(0x3e2723); // Koyu Kahve/Toprak
+                    break;
+            }
+
+            const mesh = new THREE.Mesh(geometry, material);
+            mesh.position.set(laneX, height / 2, OBSTACLE_SPAWN_Z); 
+            mesh.userData = { 
+                type: 'obstacle', 
+                subtype: type, 
+                boundingBox: new THREE.Box3().setFromObject(mesh) 
+            };
+            return mesh;
+        }
+
+        // TOPLANABİLİR NESNE OLUŞTURUCU (Daha stilize ve parlak)
+        function createCollectible(type, laneX) {
+            let geometry, material, yPos, mesh;
+
+            switch (type) {
+                case 'PowerUp':
+                    // Debuff: Hız Kesici (Kırmızı Torus)
+                    geometry = new THREE.TorusGeometry(1, 0.2, 8, 50); 
+                    material = new THREE.MeshBasicMaterial({ 
+                        color: 0xff4500, // Koyu Turuncu/Kırmızı
+                        wireframe: false, 
+                    });
+                    yPos = 3; 
+                    mesh = new THREE.Mesh(geometry, material);
+                    mesh.rotation.x = Math.PI / 2; 
+                    break;
+                case 'Star':
+                    // Buff: Hız Artırıcı (Sarı Yıldız)
+                    geometry = new THREE.DodecahedronGeometry(1.5, 0); // 12 yüzlü cisim, yıldız hissi verir
+                    material = new THREE.MeshStandardMaterial({
+                        color: 0xffee00, // Parlak Sarı
+                        emissive: 0xffee00, // Hafif ışıma
+                        emissiveIntensity: 0.5,
+                        metalness: 0.9,
+                        roughness: 0.1
+                    });
+                    yPos = 3;
+                    mesh = new THREE.Mesh(geometry, material);
+                    mesh.rotation.x = Math.PI / 4; 
+                    break;
+                case 'Coin':
+                default:
+                    // Jeton: Silindir şekli (altın)
+                    geometry = new THREE.CylinderGeometry(0.8, 0.8, 0.2, 32); 
+                    material = new THREE.MeshStandardMaterial({ 
+                        color: 0xffd700, 
+                        metalness: 0.9, 
+                        roughness: 0.1, 
+                    });
+                    yPos = 2.5; 
+                    mesh = new THREE.Mesh(geometry, material);
+                    mesh.rotation.x = Math.PI / 2; 
+                    break;
+            }
+            
+            mesh.position.set(laneX, yPos, OBSTACLE_SPAWN_Z); 
+            mesh.userData = { 
+                type: 'collectible', 
+                subtype: type, 
+                boundingBox: new THREE.Box3().setFromObject(mesh) 
+            };
+            return mesh;
+        }
+
+
+        // ENGEL VE KOLEKSİYON OLUŞTURMA İŞLEVİ
+        function spawnObject() {
+            const laneIndex = Math.floor(Math.random() * LANES.length);
+            const laneX = LANES[laneIndex];
+            
+            const rand = Math.random();
+
+            if (rand < 0.20) {
+                // Jeton (%20)
+                const coinMesh = createCollectible('Coin', laneX);
+                collectibles.push(coinMesh);
+                scene.add(coinMesh);
+            } else if (rand < 0.30) {
+                // Hız Kesici (Debuff) (%10)
+                const powerUpMesh = createCollectible('PowerUp', laneX);
+                collectibles.push(powerUpMesh);
+                scene.add(powerUpMesh);
+            } else if (rand < 0.40) {
+                // Hız Artırıcı (Buff - Yeni!) (%10)
+                const starMesh = createCollectible('Star', laneX);
+                collectibles.push(starMesh);
+                scene.add(starMesh);
+            } else {
+                // Engel (%60)
+                let obstacleType;
+                if (rand < 0.60) {
+                    obstacleType = 'Cube';
+                } else if (rand < 0.80) {
+                    obstacleType = 'Wall';
+                } else {
+                    obstacleType = 'Ramp';
+                }
+                const obstacleMesh = createObstacle(obstacleType, laneX);
+                obstacles.push(obstacleMesh);
+                scene.add(obstacleMesh);
+            }
+        }
+
+        // GÜÇLENDİRME/ZAYIFLATMA UYGULAMA İŞLEVİ
+        function applyEffect(type) {
+            if (type === 'PowerUp') { // Debuff: Hız Kesici
+                isSpeedBoosted = false; // Varsa hız buff'ını iptal et
+                isSpeedSlowed = true;
+                slowTimer = frame + EFFECT_DURATION;
+                gameSpeed = Math.max(0.25, gameSpeed * 0.5); // Hızı %50 düşür
+            } else if (type === 'Star') { // Buff: Hız Artırıcı
+                isSpeedSlowed = false; // Varsa yavaşlatma debuff'ını iptal et
+                isSpeedBoosted = true;
+                boostTimer = frame + EFFECT_DURATION;
+                gameSpeed = gameSpeed * 1.5; // Hızı %50 artır
+            }
+        }
+
+        // ÇARPIŞMA KONTROLÜ
+        function checkCollision() {
+            if (!player) return false;
+
+            const playerBox = new THREE.Box3().setFromObject(player);
+
+            // 1. Engel Çarpışma Kontrolü
+            for (let i = 0; i < obstacles.length; i++) {
+                const obstacle = obstacles[i];
+                obstacle.userData.boundingBox.setFromObject(obstacle);
+
+                if (playerBox.intersectsBox(obstacle.userData.boundingBox)) {
+                    gameOver();
+                    return true;
+                }
+            }
+
+            // 2. Jeton/Power-up Toplama Kontrolü
+            for (let i = collectibles.length - 1; i >= 0; i--) {
+                const collectable = collectibles[i];
+                collectable.userData.boundingBox.setFromObject(collectable);
+
+                if (playerBox.intersectsBox(collectable.userData.boundingBox)) {
+                    
+                    if (collectable.userData.subtype === 'Coin') {
+                        playerCoins++;
+                        coinDisplay.textContent = playerCoins;
+                        saveUserData({ coins: playerCoins });
+                    } else {
+                        // PowerUp (Debuff) veya Star (Buff)
+                        applyEffect(collectable.userData.subtype);
+                    }
+
+                    scene.remove(collectable);
+                    collectibles.splice(i, 1);
+                }
+            }
+            return false;
+        }
+
+        // ===============================================
+        // OYUN DÖNGÜSÜ
+        // ===============================================
+
+        function animate() {
+            if (!isGameRunning) return;
+
+            requestAnimationFrame(animate);
+
+            // 1. Oyuncu Güncelleme (Zıplama ve Şerit Değiştirme)
+            
+            // Zıplama
+            if (isJumping) {
+                player.position.y += playerVelocityY;
+                playerVelocityY -= GRAVITY; 
+
+                if (player.position.y <= PLAYER_HEIGHT / 2 + GROUND_Y) {
+                    player.position.y = PLAYER_HEIGHT / 2 + GROUND_Y;
+                    isJumping = false;
+                    playerVelocityY = 0;
+                }
+            }
+
+            // Şerit Değiştirme
+            player.position.x = THREE.MathUtils.lerp(player.position.x, targetX, LANE_SWITCH_SPEED);
+            
+            // 2. Yeni Nesne Oluşturma
+            if (frame - lastSpawnTime > Math.floor(Math.random() * (maxSpawnInterval - minSpawnInterval)) + minSpawnInterval) {
+                spawnObject();
+                lastSpawnTime = frame;
+            }
+
+            // 3. Bulutları Güncelle
+            clouds.forEach(cloud => {
+                cloud.position.z += gameSpeed * 0.5; 
+                cloud.rotation.y += 0.002;
+                if (cloud.position.z > camera.position.z + 20) {
+                    cloud.position.z = OBSTACLE_SPAWN_Z - 50; 
+                }
+            });
+
+            // 4. Engelleri ve Jetonları Güncelle ve Temizle
+            
+            const updateAndCleanup = (arr) => {
+                for (let i = arr.length - 1; i >= 0; i--) {
+                    const obj = arr[i];
+                    obj.position.z += gameSpeed;
+                    
+                    if (obj.userData.subtype === 'Coin') {
+                        obj.rotation.y += 0.1;
+                    } else if (obj.userData.subtype === 'PowerUp') {
+                        // Debuff (Torus)
+                        obj.rotation.z += 0.05;
+                    } else if (obj.userData.subtype === 'Star') {
+                        // Buff (Yıldız)
+                        obj.rotation.y += 0.05;
+                        obj.rotation.x += 0.03;
+                    }
+
+                    if (obj.position.z > camera.position.z + 5) {
+                        scene.remove(obj);
+                        arr.splice(i, 1);
+                    }
+                }
+            }
+
+            updateAndCleanup(obstacles);
+            updateAndCleanup(collectibles);
+            
+            // 5. Çarpışma Kontrolü
+            if (checkCollision()) {
+                return; 
+            }
+
+            // 6. Skor ve Hız Güncelleme
+            score++;
+            
+            // Hız Durumu Kontrolü
+            if (isSpeedSlowed && frame >= slowTimer) {
+                isSpeedSlowed = false;
+            }
+            if (isSpeedBoosted && frame >= boostTimer) {
+                isSpeedBoosted = false;
+            }
+
+            // UI Stilini Güncelle
+            speedDisplay.classList.remove('speed-slowed', 'speed-boosted');
+            if (isSpeedSlowed) {
+                 speedDisplay.classList.add('speed-slowed');
+            } else if (isSpeedBoosted) {
+                 speedDisplay.classList.add('speed-boosted');
+            }
+
+
+            // Hızı kademeli olarak artır (Normal hızlanma)
+            if (!isSpeedSlowed && !isSpeedBoosted) {
+                gameSpeed += SPEED_INCREASE_RATE; 
+            }
+            
+            scoreDisplay.textContent = `Puan: ${Math.floor(score / 10)}`;
+            speedDisplay.textContent = `Hız: ${gameSpeed.toFixed(3)}`; // 3 ondalık göster
+
+            // 7. Renderer'ı çağır
+            renderer.render(scene, camera);
+            frame++;
+        }
+
+        // ===============================================
+        // OYUN KONTROLLERİ VE DURUMU 
+        // ===============================================
+
+        function startGame() {
+            if (!isAuthReady || !player) { 
+                 gameMessage.innerHTML = `<p class="text-xl font-bold text-red-500">Veri yükleniyor. Lütfen bekleyin...</p>`;
+                 gameMessage.classList.remove('hidden');
+                 return;
+            }
+
+            if (isGameRunning) return;
+            
+            isGameRunning = true;
+            score = 0;
+            gameSpeed = 0.25; 
+            frame = 0;
+            lastSpawnTime = 0;
+            // Durumları sıfırla
+            isSpeedSlowed = false;
+            isSpeedBoosted = false;
+            speedDisplay.classList.remove('speed-slowed', 'speed-boosted');
+
+            // Nesneleri temizle
+            [...obstacles, ...collectibles].forEach(obj => scene.remove(obj));
+            obstacles = [];
+            collectibles = [];
+
+            // Oyuncuyu sıfırla
+            currentLane = 1;
+            targetX = LANES[currentLane];
+            player.position.set(targetX, PLAYER_HEIGHT / 2, 0); 
+            isJumping = false;
+            playerVelocityY = 0;
+
+            gameMessage.classList.add('hidden');
+            restartButton.classList.add('hidden');
+            shopModal.classList.add('hidden');
+            
+            animate();
+        }
+
+        function gameOver() {
+            isGameRunning = false;
+            
+            gameMessage.innerHTML = `
+                <p class="text-2xl font-black text-[#d32f2f]">OYUN BİTTİ!</p>
+                <p class="text-xl mt-2 text-[#00796b]">Son Puanınız: ${Math.floor(score / 10)}</p>
+            `;
+            gameMessage.classList.remove('hidden');
+            restartButton.classList.remove('hidden');
+        }
+
+        function jump() {
+            if (!isJumping && isGameRunning) { 
+                isJumping = true;
+                playerVelocityY = JUMP_VELOCITY;
+            }
+        }
+        
+        function changeLane(direction) { 
+            if (!isGameRunning) return;
+            currentLane = Math.min(Math.max(currentLane + direction, 0), LANES.length - 1);
+            targetX = LANES[currentLane];
+        }
+
+        // INPUT (Giriş) YÖNETİMİ
+        
+        document.addEventListener('keydown', (e) => {
+            if (e.code === 'Space') {
+                e.preventDefault(); 
+                if (!isGameRunning) { startGame(); } else { jump(); }
+            } else if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+                changeLane(-1);
+            } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+                changeLane(1);
+            }
+        });
+        
+        let touchStartX = 0;
+        let touchStartY = 0;
+        
+        threeCanvasContainer.addEventListener('touchstart', (e) => {
+            if (e.touches.length === 1) {
+                touchStartX = e.touches[0].clientX;
+                touchStartY = e.touches[0].clientY;
+            }
+        });
+
+        threeCanvasContainer.addEventListener('touchend', (e) => {
+            if (!isGameRunning && !shopModal.classList.contains('hidden')) return;
+
+            if (!isGameRunning) {
+                startGame();
+                return;
+            }
+
+            if (e.changedTouches.length === 1) {
+                const touchEndX = e.changedTouches[0].clientX;
+                const touchEndY = e.changedTouches[0].clientY;
+
+                const dx = touchEndX - touchStartX;
+                const dy = touchEndY - touchStartY;
+                
+                // Swipe eşiği
+                const threshold = 30;
+
+                if (Math.abs(dy) > Math.abs(dx) && dy < -threshold) {
+                    // Yukarı kaydırma (Zıpla)
+                    jump();
+                } else if (Math.abs(dx) > Math.abs(dy) && dx < -threshold) {
+                    // Sola kaydırma
+                    changeLane(-1);
+                } else if (Math.abs(dx) > Math.abs(dy) && dx > threshold) {
+                    // Sağa kaydırma
+                    changeLane(1);
+                } else if (Math.abs(dx) < threshold && Math.abs(dy) < threshold) {
+                    // Kısa dokunma (Yine de zıplama olarak kabul edilebilir)
+                    jump();
+                }
+            }
+        });
+        
+        // Mağaza Butonu Dinleyicileri
+        shopButton.addEventListener('click', openShop);
+        document.getElementById('closeShopButton').addEventListener('click', closeShop);
+        restartButton.addEventListener('click', startGame);
+
+        // Mağaza Etkileşimleri (Satın al/Kullan)
+        costumesContainer.addEventListener('click', async (e) => {
+            const target = e.target;
+            const costumeId = target.dataset.id;
+
+            if (target.classList.contains('buy-costume')) {
+                const price = parseInt(target.dataset.price);
+                if (playerCoins >= price) {
+                    playerCoins -= price;
+                    ownedCostumes.push(costumeId);
+                    await saveUserData({ coins: playerCoins, ownedCostumes: ownedCostumes });
+                    applyCostume(costumeId);
+                    renderShop();
+                } else {
+                    coinCountShop.textContent = `${playerCoins} (Yetersiz!)`;
+                    coinCountShop.classList.add('text-red-600');
+                    setTimeout(() => {
+                         coinCountShop.textContent = playerCoins;
+                         coinCountShop.classList.remove('text-red-600');
+                    }, 1000);
+                }
+            } else if (target.classList.contains('use-costume')) {
+                applyCostume(costumeId);
+                renderShop();
+            }
+        });
+
+        window.onload = setup3D;
+
+    </script>
+</body>
+</html>
